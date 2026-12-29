@@ -1,0 +1,826 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MusiGlove Arm Visualizer (wired)</title>
+<style>
+  :root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--txt:#c9d1d9;--mut:#8b949e;
+        --up:#58a6ff;--fo:#f0883e;--accent:#d29922;--ok:#56d364;--bad:#ff5d5d}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--txt);font-family:ui-monospace,Menlo,Consolas,monospace;
+       display:flex;flex-direction:column;height:100vh;overflow:hidden}
+  header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);
+         background:var(--panel)}
+  header h1{font-size:15px;font-weight:600;letter-spacing:.5px}
+  .badge{font-size:12px;padding:3px 9px;border-radius:20px;background:#21262d;color:var(--mut)}
+  .badge.ok{background:#13261a;color:var(--ok)} .badge.bad{background:#2d1618;color:var(--bad)}
+  .spacer{flex:1}
+  button{background:#21262d;color:var(--txt);border:1px solid var(--line);border-radius:6px;
+         padding:6px 12px;font:inherit;font-size:12px;cursor:pointer}
+  button:hover{border-color:var(--accent);color:#fff}
+  main{flex:1;display:flex;min-height:0}
+  #scene{flex:1;min-width:0;position:relative}
+  #hint{position:absolute;bottom:8px;left:10px;font-size:11px;color:var(--mut)}
+  aside{width:300px;border-left:1px solid var(--line);background:var(--panel);
+        overflow-y:auto;padding:14px}
+  @media(max-width:760px){main{flex-direction:column}aside{width:auto;border-left:none;
+        border-top:1px solid var(--line)}}
+  .sec{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--mut);margin:14px 0 8px}
+  .sec:first-child{margin-top:0}
+  .seg{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:13px}
+  .swatch{width:12px;height:12px;border-radius:3px;flex:none}
+  .up{color:var(--up)} .fo{color:var(--fo)}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:12px;margin-top:4px}
+  .kv .k{color:var(--mut)} .kv .v{text-align:right;font-variant-numeric:tabular-nums}
+  .status{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;
+          border:1px solid var(--line);background:#0d1117;margin-bottom:6px}
+  .status .dot{width:11px;height:11px;border-radius:50%;background:var(--mut);flex:none}
+  .status.live .dot{background:var(--ok)} .status.dead .dot{background:var(--bad)}
+  .status .st{font-size:13px;font-weight:600}
+  .ctl{display:flex;flex-direction:column;gap:7px}
+  .ctl label{display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;flex-wrap:wrap}
+  .ctl input{width:14px;height:14px;accent-color:var(--accent);cursor:pointer}
+  .ctl input[type=range]{width:120px;height:auto;margin-left:auto}
+  .ctl select{background:#0d1117;color:var(--txt);border:1px solid var(--line);border-radius:4px;
+              padding:3px 6px;font:inherit;font-size:12px;cursor:pointer;margin-left:auto}
+  .note{font-size:11px;color:var(--mut);line-height:1.5}
+</style>
+</head>
+<body>
+<header>
+  <h1>MusiGlove &middot; Arm (wired)</h1>
+  <span id="conn" class="badge bad">disconnected</span>
+  <span id="rate" class="badge">0 Hz</span>
+  <div class="spacer"></div>
+  <button id="rezero">Re-zero pose</button>
+</header>
+<main>
+  <div id="scene"><div id="hint">drag to orbit &middot; scroll to zoom &middot; hold arm level &amp; click Re-zero (or press R)</div></div>
+  <aside>
+    <div class="sec">Connection</div>
+    <div id="status" class="status dead"><span class="dot"></span>
+      <div><div class="st" id="st_main">Disconnected</div></div>
+    </div>
+
+    <div class="sec">Segments</div>
+    <div class="seg up"><span class="swatch" style="background:#58a6ff"></span>Upper arm &mdash; MPU6050 <span class="sub" style="opacity:.65">(BNO stand-in)</span> <span id="s_bno" class="badge bad" style="margin-left:auto">off</span></div>
+    <div class="seg fo"><span class="swatch" style="background:#f0883e"></span>Forearm &mdash; MPU6500 <span id="s_mpu" class="badge bad" style="margin-left:auto">off</span></div>
+    <div class="seg"><span class="swatch" style="background:#7ee787"></span>Hand &mdash; BMI323 <span id="s_bmi" class="badge bad" style="margin-left:auto">off</span></div>
+    <div class="seg"><span class="swatch" style="background:#d29922"></span>Finger &mdash; fixed curl</div>
+
+    <div class="sec">Upper arm (quaternion &rarr; &deg;)</div>
+    <div class="kv"><span class="k">roll</span><span class="v" id="u_r">0</span>
+      <span class="k">pitch</span><span class="v" id="u_p">0</span>
+      <span class="k">yaw</span><span class="v" id="u_y">0</span></div>
+
+    <div class="sec">Forearm (MPU &deg;)</div>
+    <div class="kv"><span class="k">roll</span><span class="v" id="f_r">0</span>
+      <span class="k">pitch</span><span class="v" id="f_p">0</span>
+      <span class="k">yaw*</span><span class="v" id="f_y">0</span></div>
+
+    <div class="sec">Hand (BMI323 &deg;)</div>
+    <div class="kv"><span class="k">roll</span><span class="v" id="h_r">0</span>
+      <span class="k">pitch</span><span class="v" id="h_p">0</span>
+      <span class="k">yaw*</span><span class="v" id="h_y">0</span></div>
+
+    <div class="sec">Axis fix — hand</div>
+    <div class="ctl">
+      <label><input type="checkbox" id="hUseRoll"> Up/down uses <b>roll</b> (default: pitch)</label>
+      <label><input type="checkbox" id="hv"> Invert up/down</label>
+      <label><input type="checkbox" id="hh"> Invert left/right</label>
+    </div>
+
+    <div class="sec">Axis fix — forearm</div>
+    <div class="ctl">
+      <label><input type="checkbox" id="fUseRoll"> Up/down uses <b>roll</b> (default: pitch)</label>
+      <label><input type="checkbox" id="fv"> Invert up/down</label>
+      <label><input type="checkbox" id="fh"> Invert left/right</label>
+    </div>
+    <div class="sec">Axis fix — upper arm</div>
+    <div class="ctl">
+      <label>Forward axis (points along arm)
+        <select id="uFwd">
+          <option value="+X">+X (default)</option>
+          <option value="-X">-X</option>
+          <option value="+Y">+Y</option>
+          <option value="-Y">-Y</option>
+          <option value="+Z">+Z</option>
+          <option value="-Z">-Z</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="ui"> Invert pitch</label>
+      <label><input type="checkbox" id="uy"> Invert yaw</label>
+    </div>
+
+    <div class="sec">Finger</div>
+    <div class="ctl">
+      <label>Curl <input type="range" id="fingerPitch" min="-80" max="10" step="1" value="-35"> <span class="v" id="fingerPitch_v">-35</span>&deg;</label>
+    </div>
+
+    <div class="sec">Piano</div>
+    <div class="ctl">
+      <label><input type="checkbox" id="showPiano" checked> Show piano (collision target)</label>
+    </div>
+
+    <div class="sec">Calibration (4 corners)</div>
+    <div class="ctl">
+      <label><input type="checkbox" id="useCal"> Place piano from calibration (else sliders)</label>
+      <div id="calDots"></div>
+      <div style="display:flex;gap:6px;margin-top:6px">
+        <button id="calNext">Capture dot 1</button>
+        <button id="calUndo">Redo last</button>
+        <button id="calReset">Reset</button>
+      </div>
+      <div class="kv" style="margin-top:8px">
+        <span class="k">RMS residual</span><span class="v" id="calRms">&mdash;</span>
+        <span class="k">optimal scale</span><span class="v" id="calScale">&mdash;</span>
+        <span class="k">out-of-plane</span><span class="v" id="calOop">&mdash;</span>
+      </div>
+      <div class="note">Rest the fingertip on each numbered dot and tap it.
+        Residual is an FK-quality score independent of where the paper sits;
+        optimal scale is reported, not applied &mdash; 1.04 means the segment
+        lengths are ~4% short.</div>
+    </div>
+
+    <div class="sec">Piano position</div>
+    <div class="ctl">
+      <label>X <input type="range" id="pianoX" min="0" max="700" step="5" value="420"> <span class="v" id="pianoX_v">420</span></label>
+      <label>Y <input type="range" id="pianoY" min="-450" max="0" step="5" value="-250"> <span class="v" id="pianoY_v">-250</span></label>
+      <label>Z <input type="range" id="pianoZ" min="-400" max="400" step="5" value="-82"> <span class="v" id="pianoZ_v">-82</span></label>
+    </div>
+
+    <div class="sec">Trials</div>
+    <div class="ctl">
+      <label>Intended key
+        <select id="intended">
+          <option>C4</option><option>D4</option><option>E4</option><option>F4</option>
+          <option>G4</option><option>A4</option><option>B4</option><option>C5</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="lockAxes"> Lock axis-fix controls (test run)</label>
+      <div class="kv" style="margin-top:8px">
+        <span class="k">trials</span><span class="v" id="tN">0</span>
+        <span class="k">hit rate</span><span class="v" id="tHit">&mdash;</span>
+        <span class="k">mean offset u</span><span class="v" id="tMU">&mdash;</span>
+        <span class="k">mean offset v</span><span class="v" id="tMV">&mdash;</span>
+        <span class="k">spread (sd)</span><span class="v" id="tSD">&mdash;</span>
+        <span class="k">drift 1st&rarr;3rd</span><span class="v" id="tDrift">&mdash;</span>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:6px">
+        <button id="tCsv">Export CSV</button>
+        <button id="tClear">Clear</button>
+      </div>
+      <div class="note">Set the intended key, then tap. Mean offset is the
+        payoff: a consistent &minus;18&nbsp;mm in u is a calibration constant,
+        not a broken model.</div>
+    </div>
+
+    <div class="sec">Note</div>
+    <div class="note">If the upper arm points the wrong way (moves left/right when you raise
+      it, etc.), try each <b>Forward axis</b> option while moving your arm forward/back until
+      the model extends correctly — the sensor's physical mounting doesn't always match the
+      default. Hold your arm straight out level and click <b>Re-zero pose</b> (or press
+      <b>R</b>) to make that the reference. *Forearm yaw is MPU gyro-only (no magnetometer)
+      and will slowly drift. Data arrives over USB serial via a local bridge script — no
+      WiFi involved.</div>
+  </aside>
+</main>
+
+<script src="geometry.js"></script>
+<script src="fk.js"></script>
+<script src="registration.js"></script>
+<script src="demo.js"></script>
+<script>
+const DEG=Math.PI/180, R2D=57.29578;
+const G=MGGeom;
+let lastTip=[0,0,0];   // most recent fingertip, world mm — set every frame
+// One-time migration: piano placement was stored in the old arbitrary scene
+// units. Reloading those as millimetres puts the piano inside the shoulder,
+// so stored values from before the mm conversion are discarded once.
+if(localStorage.getItem('mg_units')!=='mm'){
+  ['mg_pianoX','mg_pianoY','mg_pianoZ'].forEach(k=>localStorage.removeItem(k));
+  localStorage.setItem('mg_units','mm');
+}
+
+// ---- vector / matrix / quaternion helpers ---------------------------------
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]];
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+function norm(v){const l=Math.hypot(v[0],v[1],v[2])||1;return [v[0]/l,v[1]/l,v[2]/l];}
+const mV=(m,v)=>[m[0][0]*v[0]+m[0][1]*v[1]+m[0][2]*v[2],
+                 m[1][0]*v[0]+m[1][1]*v[1]+m[1][2]*v[2],
+                 m[2][0]*v[0]+m[2][1]*v[1]+m[2][2]*v[2]];
+function mM(a,b){const r=[[0,0,0],[0,0,0],[0,0,0]];
+  for(let i=0;i<3;i++)for(let j=0;j<3;j++)for(let k=0;k<3;k++)r[i][j]+=a[i][k]*b[k][j];return r;}
+const qMul=(a,b)=>[a[0]*b[0]-a[1]*b[1]-a[2]*b[2]-a[3]*b[3],
+                   a[0]*b[1]+a[1]*b[0]+a[2]*b[3]-a[3]*b[2],
+                   a[0]*b[2]-a[1]*b[3]+a[2]*b[0]+a[3]*b[1],
+                   a[0]*b[3]+a[1]*b[2]-a[2]*b[1]+a[3]*b[0]];
+const qConj=q=>[q[0],-q[1],-q[2],-q[3]];
+function qNorm(q){const l=Math.hypot(q[0],q[1],q[2],q[3])||1;return [q[0]/l,q[1]/l,q[2]/l,q[3]/l];}
+function qToM(q){const [w,x,y,z]=q;return [
+  [1-2*(y*y+z*z), 2*(x*y-w*z),   2*(x*z+w*y)],
+  [2*(x*y+w*z),   1-2*(x*x+z*z), 2*(y*z-w*x)],
+  [2*(x*z-w*y),   2*(y*z+w*x),   1-2*(x*x+y*y)]];}
+function qToEuler(q){const [w,x,y,z]=q;
+  const roll=Math.atan2(2*(w*x+y*z),1-2*(x*x+y*y))*R2D;
+  let sp=2*(w*y-z*x); sp=Math.max(-1,Math.min(1,sp));
+  const pitch=Math.asin(sp)*R2D;
+  const yaw=Math.atan2(2*(w*z+x*y),1-2*(y*y+z*z))*R2D;
+  return [roll,pitch,yaw];}
+function Rz(d){d*=DEG;const c=Math.cos(d),s=Math.sin(d);return[[c,-s,0],[s,c,0],[0,0,1]];}
+function Ry(d){d*=DEG;const c=Math.cos(d),s=Math.sin(d);return[[c,0,s],[0,1,0],[-s,0,c]];}
+function eulerM(r,p,y){r*=DEG;p*=DEG;y*=DEG;
+  const cr=Math.cos(r),sr=Math.sin(r),cp=Math.cos(p),sp=Math.sin(p),cy=Math.cos(y),sy=Math.sin(y);
+  const Rz=[[cr,-sr,0],[sr,cr,0],[0,0,1]];
+  const Rx=[[1,0,0],[0,cp,-sp],[0,sp,cp]];
+  const Ry=[[cy,0,sy],[0,1,0],[-sy,0,cy]];
+  return mM(Ry,mM(Rx,Rz));}
+
+// ---- upper-arm forward-axis remap ------------------------------------------
+// The cylinder geometry always extends along local +X, but which axis of the
+// SENSOR's own local frame actually points along the arm depends on how it's
+// physically mounted — unknowable in advance, so it's picked live via the
+// "Forward axis" dropdown. Each entry is a proper change-of-basis rotation
+// whose first column is the chosen direction; right-multiplying R1 by it
+// remaps "local +X" (what the cylinder geometry and elbow point both sample)
+// onto that direction, keeping the drawn tube and its joint marker in sync.
+const FWD_MATRIX={
+  '+X':[[1,0,0],[0,1,0],[0,0,1]],
+  '-X':[[-1,0,0],[0,1,0],[0,0,-1]],
+  '+Y':Rz(90), '-Y':Rz(-90),
+  '+Z':Ry(-90), '-Z':Ry(90),
+};
+
+// ---- geometry: one cylinder per segment, along local +X --------------------
+// Every length and radius lives in MGFK.SEGMENTS, in real millimetres measured
+// joint-centre to joint-centre. Nothing here re-declares them: a local copy
+// would silently stop tracking the module the moment a segment changed, which
+// is exactly the drift the shared modules exist to prevent. The `rad` values
+// are cosmetic — cylinder thickness only, never used by FK or collision.
+const NSEG=16;
+function buildCyl(L,r,N){
+  const v=[];
+  for(let k=0;k<N;k++){const a=2*Math.PI*k/N; v.push([0,r*Math.cos(a),r*Math.sin(a)]);}
+  for(let k=0;k<N;k++){const a=2*Math.PI*k/N; v.push([L,r*Math.cos(a),r*Math.sin(a)]);}
+  const faces=[];
+  for(let k=0;k<N;k++){const n=(k+1)%N; faces.push([k,n,N+n,N+k]);}
+  const bc=[]; for(let k=N-1;k>=0;k--) bc.push(k); faces.push(bc);
+  const tc=[]; for(let k=0;k<N;k++) tc.push(N+k); faces.push(tc);
+  return {v,faces};
+}
+const cylU=buildCyl(MGFK.SEGMENTS[0].len,MGFK.SEGMENTS[0].rad,NSEG);
+// Forearm, hand and finger geometry is likewise fixed at module load: every
+// length/radius in MGFK.SEGMENTS is now permanently constant (the deleted
+// surface-stop clamp was the only thing that used to vary the forearm length
+// per frame), so there is nothing left to rebuild inside draw(). Indexed the
+// same as MGFK.SEGMENTS; SEG_CYL[0] (upper arm) is unused — cylU covers it.
+const SEG_CYL=MGFK.SEGMENTS.map(s=>buildCyl(s.len,s.rad,NSEG));
+const LIGHT=norm([0.35,0.85,0.4]);
+// Total chain reach (350+280+125+75 = 830mm); centre the scene on half that.
+// Summed rather than hardcoded so it follows the segment table.
+const REACH=MGFK.SEGMENTS.reduce((s,x)=>s+x.len,0);
+const PIVOT=[-REACH/2,0,0];
+const IDENT=[[1,0,0],[0,1,0],[0,0,1]];
+
+// ---- piano: fixed collision/visual target ----------------------------------
+// Piano placement in world mm. PIANO_X/Z locate the sheet-local origin (the
+// front-left corner of C4); PIANO_YAW rotates the sheet about world Y.
+// The four-corner calibration overwrites all four.
+let PIANO_Y = -250;               // table surface, mm below the shoulder
+let PIANO_X = 420;               // depth to the sheet's front edge
+let PIANO_Z = -82;               // centres the 164mm octave on the shoulder
+let PIANO_YAW = 0;               // radians, about world Y
+const WHITE_H=15;                 // key body thickness, visual only
+
+// Sheet-local (u,v) mm -> world mm. u runs along the keyboard (world Z),
+// v is depth (world X), both rotated by PIANO_YAW about world Y.
+function sheetToWorld(u,v){
+  const c=Math.cos(PIANO_YAW), s=Math.sin(PIANO_YAW);
+  return [PIANO_X + v*c + u*s, PIANO_Y, PIANO_Z - v*s + u*c];
+}
+// World mm -> sheet-local (u,v) mm. Inverse of sheetToWorld, ignoring Y.
+function worldToSheet(p){
+  const c=Math.cos(PIANO_YAW), s=Math.sin(PIANO_YAW);
+  const dx=p[0]-PIANO_X, dz=p[2]-PIANO_Z;
+  return {u: dx*s + dz*c, v: dx*c - dz*s};
+}
+
+const BOX_FACES=[[0,1,2,3],[7,6,5,4],[0,4,5,1],[1,5,6,2],[2,6,7,3],[3,7,4,0]];
+
+function lerpCol(a,b,t){return [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t, a[2]+(b[2]-a[2])*t];}
+
+// Keys are stored in SHEET-LOCAL space for collision, and converted to explicit
+// rotated world vertices only for rendering. A world-space axis-aligned box
+// cannot represent a rotated keyboard: once the four-corner calibration sets a
+// non-zero PIANO_YAW, an AABB around a rotated key is strictly larger than the
+// key, so neighbouring keys overlap and steal each other's hits. Testing in
+// sheet-local space is exact at any yaw, and simpler.
+const PRESS_DROP=4;   // mm a key visually sinks while pressed
+
+// Returns 8 vertices, bottom face 0-3 then top face 4-7 — the order BOX_FACES
+// already expects.
+function keyBoxVerts(rect, yLo, yHi){
+  // Corner order matters: BOX_FACES assumes this specific traversal. Walking
+  // the rectangle the other way round still closes the box, but reverses every
+  // face's winding, which flips its computed normal — the top face would then
+  // point away from the light and every key would render flat at the ambient
+  // floor. This order (v varying first) matches the original boxVerts().
+  const c=[[rect.u0,rect.v0],[rect.u0,rect.v1],[rect.u1,rect.v1],[rect.u1,rect.v0]];
+  const lo=c.map(([u,v])=>{const p=sheetToWorld(u,v); return [p[0],yLo,p[2]];});
+  const hi=c.map(([u,v])=>{const p=sheetToWorld(u,v); return [p[0],yHi,p[2]];});
+  return lo.concat(hi);
+}
+
+function buildPianoKeys(){
+  const keys=[];
+  const addKey=(k,yLo,yHi,white)=>keys.push({
+    id:k.id, white, rect:{u0:k.u0,u1:k.u1,v0:k.v0,v1:k.v1},
+    yLo, yHi, press:0, armed:false});
+  for(const k of G.whiteKeys()) addKey(k, PIANO_Y-WHITE_H, PIANO_Y, true);
+  for(const k of G.blackKeys()) addKey(k, PIANO_Y, PIANO_Y+G.BLACK_RISE, false);
+  return keys;
+}
+let pianoKeys=buildPianoKeys();
+
+// idle -> armed on entry (fires the trigger once); stays armed while inside
+// (no repeat); armed -> idle on exit (re-arms). No velocity/timing — the real
+// glove's piezo handles actual tap feel.
+function stepKeyState(key, tip){
+  const s=worldToSheet(tip);
+  const drop=key.press*PRESS_DROP;
+  const inside = tip[1]>=key.yLo-drop && tip[1]<=key.yHi-drop &&
+                 s.u>=key.rect.u0 && s.u<key.rect.u1 &&
+                 s.v>=key.rect.v0 && s.v<=key.rect.v1;
+  if(inside && !key.armed){ key.armed=true; return true; }
+  if(!inside && key.armed){ key.armed=false; }
+  return false;
+}
+function decayPress(key){ key.press += (0 - key.press) * 0.25; }
+
+// ---- piano audio: synthesized notes, no sample files ----------------------
+const NOTE_FREQ={
+  'C4':261.63,'C#4':277.18,'D4':293.66,'D#4':311.13,'E4':329.63,'F4':349.23,
+  'F#4':369.99,'G4':392.00,'G#4':415.30,'A4':440.00,'A#4':466.16,'B4':493.88,
+  'C5':523.25,
+};
+const audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+function playNote(id){
+  if(audioCtx.state==='suspended') audioCtx.resume();
+  const freq=NOTE_FREQ[id]; if(!freq) return;
+  const osc=audioCtx.createOscillator(), gain=audioCtx.createGain();
+  osc.type='triangle'; osc.frequency.value=freq;
+  const now=audioCtx.currentTime;
+  gain.gain.setValueAtTime(0,now);
+  gain.gain.linearRampToValueAtTime(0.3,now+0.01);
+  gain.gain.exponentialRampToValueAtTime(0.001,now+0.3);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(now); osc.stop(now+0.3);
+}
+
+// ---- canvas 3D (canvas 2D, no libs) ---------------------------------------
+const host=document.getElementById('scene');
+const cv=document.createElement('canvas'); cv.style.display='block'; host.appendChild(cv);
+const ctx=cv.getContext('2d');
+let viewAz=0.6, viewEl=0.35, zoom=1, drag=false, px=0, py=0;
+cv.addEventListener('pointerdown',e=>{drag=true;px=e.clientX;py=e.clientY});
+addEventListener('pointerup',()=>drag=false);
+addEventListener('pointermove',e=>{if(!drag)return;
+  viewAz+=(e.clientX-px)*0.01; viewEl+=(e.clientY-py)*0.01;
+  viewEl=Math.max(-1.4,Math.min(1.4,viewEl)); px=e.clientX; py=e.clientY;});
+cv.addEventListener('wheel',e=>{e.preventDefault();
+  zoom=Math.max(0.4,Math.min(2.5,zoom*(1-e.deltaY*0.001)));},{passive:false});
+function resize(){cv.width=host.clientWidth; cv.height=host.clientHeight;}
+addEventListener('resize',resize); resize();
+
+function view(p){let [x,y,z]=p,c,s;
+  c=Math.cos(viewAz);s=Math.sin(viewAz);[x,z]=[x*c+z*s,-x*s+z*c];
+  c=Math.cos(viewEl);s=Math.sin(viewEl);[y,z]=[y*c-z*s,y*s+z*c];
+  return [x,y,z];}
+
+// ---- live orientation state -----------------------------------------------
+let qCur=[1,0,0,0], qRef=[1,0,0,0];
+let fR=0,fP=0,fY=0, fRefR=0,fRefP=0,fRefY=0;
+let hR=0,hP=0,hY=0, hRefR=0,hRefP=0,hRefY=0;
+let shR=0,shP=0,shY=0;
+// Declared HERE, not down with its slider's persistence block. The render
+// loop's IIFE calls draw() immediately, and draw() reads FINGER_PITCH — a
+// `let` declared further down sits in the temporal dead zone at that moment
+// and throws, which kills the rest of the top-level script: connect() never
+// runs and nothing ever renders. Any state draw() touches must be declared
+// above the render loop. tests/page.test.js guards this.
+let FINGER_PITCH=-35;
+let sQ=[1,0,0,0], sfR=0,sfP=0,sfY=0;
+const $=id=>document.getElementById(id);
+
+function draw(){
+  // 1400mm of scene fits the shorter canvas axis at zoom=1.
+  const w=cv.width,h=cv.height,cx=w/2,cy=h/2,scale=Math.min(w,h)/1400*zoom;
+  ctx.fillStyle='#0d1117'; ctx.fillRect(0,0,w,h);
+
+  const qEff=qNorm(qMul(qConj(qRef),qCur));
+  for(let k=0;k<4;k++) sQ[k]+=(qEff[k]-sQ[k])*0.4; sQ=qNorm(sQ);
+  shR+=((hR-hRefR)-shR)*0.4; shP+=((hP-hRefP)-shP)*0.4;
+  shY+=((((hY-hRefY-shY)%360)+540)%360-180)*0.4;
+  sfR+=((fR-fRefR)-sfR)*0.4; sfP+=((fP-fRefP)-sfP)*0.4;
+  sfY+=((((fY-fRefY-sfY)%360)+540)%360-180)*0.4;
+
+  let R1=qToM(sQ);
+  if($('ui').checked||$('uy').checked){
+    const sgnP=$('ui').checked?-1:1, sgnY=$('uy').checked?-1:1;
+    R1=mM([[1,0,0],[0,sgnP,0],[0,0,sgnY]],R1);
+  }
+  // Remap which local axis is "forward" — see FWD_MATRIX comment above.
+  // Applied last (closest to the geometry) so it acts on the sensor's own
+  // frame, after the world-frame sign fixes above.
+  R1=mM(R1,FWD_MATRIX[$('uFwd').value]);
+  let vert=$('fUseRoll').checked ? sfR : sfP;
+  let az=sfY;
+  if($('fv').checked) vert=-vert;
+  if($('fh').checked) az=-az;
+  const R2=mM(Ry(az),Rz(vert));
+  // Hand orientation from the live BMI323, given the same axis-fix treatment
+  // the forearm gets — how the sensor is physically mounted isn't knowable in
+  // advance, so the mapping is picked live and then LOCKED for a measurement
+  // run.
+  let hvert=$('hUseRoll').checked ? shR : shP;
+  let haz=shY;
+  if($('hv').checked) hvert=-hvert;
+  if($('hh').checked) haz=-haz;
+  const R3=mM(Ry(haz),Rz(hvert));
+
+  const chain=MGFK.fk({bno:R1, mpu:R2, bmi:R3}, FINGER_PITCH);
+  const S=chain.joints[0], E=chain.joints[1];
+  const Wr=chain.joints[2];              // wrist
+  const rawW=chain.tip;                  // fingertip — the interaction point
+  lastTip=rawW;
+  const pianoOn=$('showPiano').checked;
+
+  // The surface-stop clamp that used to shorten the forearm at the key plane
+  // is deliberately gone. It existed because the forearm tip WAS the
+  // interaction point and rendered through the keys; now the finger reaches
+  // the surface on its own. Keeping it would be actively harmful: the clamped
+  // point is not where the fingertip really is, and it feeds collision,
+  // calibration capture, and the trial log. Every measurement this tool exists
+  // to take must come from the true FK output.
+  const W=rawW;
+  const sp=p=>{const r=view(add(p,PIVOT));return [cx+r[0]*scale,cy-r[1]*scale,r[2]];};
+
+  for(const key of pianoKeys){
+    // White keys only — black keys render but are deliberately not collidable
+    // (their mm-accurate offsets aren't modeled yet).
+    if(pianoOn && key.white && stepKeyState(key, W)) { key.press=1; playNote(key.id); }
+    decayPress(key);
+  }
+
+  // 100mm grid out to +/-600mm, drawn on the table plane.
+  ctx.strokeStyle='rgba(255,255,255,.06)'; ctx.lineWidth=1;
+  for(let i=-6;i<=6;i++){
+    const m=i*100;
+    let a=sp([m,PIANO_Y,-600]),b=sp([m,PIANO_Y,600]);
+    ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();
+    let c=sp([-600,PIANO_Y,m]),d=sp([600,PIANO_Y,m]);
+    ctx.beginPath();ctx.moveTo(c[0],c[1]);ctx.lineTo(d[0],d[1]);ctx.stroke();
+  }
+
+  // All four segments now come straight from the shared segment table at
+  // their true measured lengths — nothing is shortened for rendering.
+  const segs=[{cyl:cylU,R:R1,off:S,col:MGFK.SEGMENTS[0].col},
+              {cyl:SEG_CYL[1],R:R2,off:E,col:MGFK.SEGMENTS[1].col},
+              {cyl:SEG_CYL[2],R:chain.mats[2],off:Wr,col:MGFK.SEGMENTS[2].col},
+              {cyl:SEG_CYL[3],R:chain.mats[3],off:chain.joints[3],col:MGFK.SEGMENTS[3].col}];
+  if(pianoOn){
+    const HILITE=[255,196,0];
+    for(const key of pianoKeys){
+      const drop=key.press*PRESS_DROP;
+      const base=key.white?[235,235,235]:[40,40,40];
+      const col=lerpCol(base,HILITE,key.press);
+      segs.push({cyl:{v:keyBoxVerts(key.rect, key.yLo-drop, key.yHi-drop), faces:BOX_FACES},
+                 R:IDENT, off:[0,0,0], col});
+    }
+  }
+  const polys=[];
+  for(const s of segs){
+    const wv=s.cyl.v.map(p=>add(s.off,mV(s.R,p)));
+    const sv=wv.map(sp);
+    for(const f of s.cyl.faces){
+      const n=norm(cross(sub(wv[f[1]],wv[f[0]]),sub(wv[f[2]],wv[f[0]])));
+      const b=0.4+0.6*Math.max(0,dot(n,LIGHT));
+      const col='rgb('+((s.col[0]*b)|0)+','+((s.col[1]*b)|0)+','+((s.col[2]*b)|0)+')';
+      let z=0; for(const i of f) z+=sv[i][2]; z/=f.length;
+      polys.push({f,sv,col,z});
+    }
+  }
+  polys.sort((a,b)=>a.z-b.z).forEach(pl=>{
+    ctx.beginPath(); ctx.moveTo(pl.sv[pl.f[0]][0],pl.sv[pl.f[0]][1]);
+    for(let k=1;k<pl.f.length;k++) ctx.lineTo(pl.sv[pl.f[k]][0],pl.sv[pl.f[k]][1]);
+    ctx.closePath(); ctx.fillStyle=pl.col; ctx.fill();
+    ctx.strokeStyle='rgba(0,0,0,.28)'; ctx.lineWidth=1; ctx.stroke();
+  });
+
+  const joint=(p,c)=>{const q=sp(p); ctx.beginPath(); ctx.arc(q[0],q[1],5,0,7); ctx.fillStyle=c; ctx.fill();};
+  joint(S,'#e6edf3'); joint(E,'#d29922'); joint(Wr,'#7ee787'); joint(W,'#56d364');
+
+  // Live error visual: where the model thinks the fingertip is on the key
+  // plane, versus the centre of the key you say you're aiming for. A
+  // systematic offset is visible instantly this way, instead of having to be
+  // inferred from the trial table afterwards.
+  if(pianoOn){
+    const es=worldToSheet(rawW);
+    const proj=sp(sheetToWorld(es.u,es.v));
+    ctx.beginPath(); ctx.arc(proj[0],proj[1],4,0,7);
+    ctx.strokeStyle='#ff5d5d'; ctx.lineWidth=2; ctx.stroke();
+    const kc=G.keyCenter($('intended').value);
+    if(kc){
+      const tgt=sp(sheetToWorld(kc.u,kc.v));
+      ctx.beginPath(); ctx.arc(tgt[0],tgt[1],6,0,7);
+      ctx.strokeStyle='#d29922'; ctx.lineWidth=2; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(tgt[0],tgt[1]); ctx.lineTo(proj[0],proj[1]);
+      ctx.strokeStyle='rgba(255,93,93,.6)'; ctx.lineWidth=1; ctx.stroke();
+    }
+  }
+
+  const ue=qToEuler(sQ);
+  $('u_r').textContent=ue[0].toFixed(1); $('u_p').textContent=ue[1].toFixed(1); $('u_y').textContent=ue[2].toFixed(1);
+  $('f_r').textContent=sfR.toFixed(1); $('f_p').textContent=sfP.toFixed(1); $('f_y').textContent=sfY.toFixed(1);
+  $('h_r').textContent=shR.toFixed(1); $('h_p').textContent=shP.toFixed(1); $('h_y').textContent=shY.toFixed(1);
+}
+(function loop(){requestAnimationFrame(loop); draw();})();
+
+// ---- websocket (local bridge, not the ESP32) -------------------------------
+let pkts=0,lastPkt=0,sockOpen=false;
+setInterval(()=>{
+  const age=performance.now()-lastPkt;
+  if(sockOpen&&age<800){$('status').className='status live';$('st_main').textContent='Connected — LIVE';
+    $('conn').textContent='connected';$('conn').className='badge ok';}
+  else if(DEMO!==null){$('status').className='status';$('st_main').textContent='Simulated arm, no hardware';
+    $('conn').textContent='simulated';$('conn').className='badge';}
+  else{$('status').className='status dead';$('st_main').textContent=sockOpen?'No data':'Disconnected';
+    $('conn').textContent=sockOpen?'no data':'disconnected';$('conn').className='badge bad';}
+},250);
+setInterval(()=>{$('rate').textContent=pkts+' Hz';pkts=0;},1000);
+
+function connect(){
+  const sock=new WebSocket('ws://localhost:8765/');
+  sock.onopen=()=>sockOpen=true;
+  sock.onclose=()=>{sockOpen=false;setTimeout(connect,1000);};
+  sock.onerror=()=>sockOpen=false;
+  sock.onmessage=ev=>{pkts++;lastPkt=performance.now();update(JSON.parse(ev.data));};
+}
+// ?demo plays a simulated arm, so the page works without the hardware.
+const DEMO=new URLSearchParams(location.search).get('demo');
+if(DEMO===null) connect();
+
+function update(d){
+  // Sensor's mounting has pitch/yaw rotation swapped relative to the model:
+  // physical yaw (about the sensor's own Z) was driving model up/down, and
+  // physical pitch (about Y) was driving model left/right. Swapping qj/qk
+  // here (leaving qi, the forward axis, alone) corrects that — it's a valid
+  // change-of-basis (relabeling the sensor's local Y/Z axes), not a hack.
+  qCur=qNorm([d.qw,d.qi,d.qk,d.qj]);
+  fR=d.roll; fP=d.pitch; fY=d.yaw;
+  hR=d.hr||0; hP=d.hp||0; hY=d.hy||0;
+  if(d.tap) onTap(d.vel||0);
+  $('s_bmi').textContent=d.bmi?'on':'off';
+  $('s_bmi').className='badge '+(d.bmi?'ok':'bad');
+  const bhz=d.bhz||0;
+  $('s_bno').textContent = d.bno ? (bhz+' Hz') : 'off';
+  $('s_bno').className='badge '+(d.bno&&bhz>0?'ok':'bad');
+  $('s_mpu').textContent=d.mpu?'on':'off'; $('s_mpu').className='badge '+(d.mpu?'ok':'bad');
+}
+
+function rezero(){ qRef=qCur.slice(); fRefR=fR; fRefP=fP; fRefY=fY;
+                   hRefR=hR; hRefP=hP; hRefY=hY; }
+$('rezero').onclick=rezero;
+addEventListener('keydown',e=>{
+  if((e.key==='r'||e.key==='R')&&!e.metaKey&&!e.ctrlKey&&!e.altKey) rezero();
+});
+
+['ui','uy','fUseRoll','fv','fh','hUseRoll','hv','hh'].forEach(k=>{ const el=$(k);
+  el.checked = localStorage.getItem('mg_'+k)==='1';
+  el.addEventListener('change',()=>localStorage.setItem('mg_'+k, el.checked?'1':'0'));
+});
+{ const el=$('showPiano');
+  const stored = localStorage.getItem('mg_showPiano');
+  if(stored!==null) el.checked = stored==='1'; // otherwise keep the HTML default (checked)
+  el.addEventListener('change',()=>{
+    localStorage.setItem('mg_showPiano', el.checked?'1':'0');
+    if(!el.checked) pianoKeys.forEach(k=>{k.armed=false; k.press=0;}); // avoid a stale re-show
+  });
+}
+{ const el=$('uFwd');
+  el.value = localStorage.getItem('mg_uFwd') || '+X';
+  el.addEventListener('change',()=>localStorage.setItem('mg_uFwd', el.value));
+}
+
+function resetPianoState(){ pianoKeys.forEach(k=>{k.armed=false; k.press=0;}); }
+
+{ const el=$('pianoX'), v=$('pianoX_v');
+  const stored=localStorage.getItem('mg_pianoX');
+  if(stored!==null) PIANO_X=parseFloat(stored);
+  el.value=PIANO_X; v.textContent=PIANO_X.toFixed(0);
+  el.addEventListener('input',()=>{
+    PIANO_X=parseFloat(el.value); v.textContent=PIANO_X.toFixed(0);
+    localStorage.setItem('mg_pianoX', PIANO_X);
+    applyPlacement();
+  });
+}
+{ const el=$('pianoY'), v=$('pianoY_v');
+  const stored=localStorage.getItem('mg_pianoY');
+  if(stored!==null) PIANO_Y=parseFloat(stored);
+  el.value=PIANO_Y; v.textContent=PIANO_Y.toFixed(0);
+  el.addEventListener('input',()=>{
+    PIANO_Y=parseFloat(el.value); v.textContent=PIANO_Y.toFixed(0);
+    localStorage.setItem('mg_pianoY', PIANO_Y);
+    applyPlacement();
+  });
+}
+{ const el=$('pianoZ'), v=$('pianoZ_v');
+  const stored=localStorage.getItem('mg_pianoZ');
+  if(stored!==null) PIANO_Z=parseFloat(stored);
+  el.value=PIANO_Z; v.textContent=PIANO_Z.toFixed(0);
+  el.addEventListener('input',()=>{
+    PIANO_Z=parseFloat(el.value); v.textContent=PIANO_Z.toFixed(0);
+    localStorage.setItem('mg_pianoZ', PIANO_Z);
+    applyPlacement();
+  });
+}
+
+{ const el=$('fingerPitch'), v=$('fingerPitch_v');
+  const stored=localStorage.getItem('mg_fingerPitch');
+  if(stored!==null) FINGER_PITCH=parseFloat(stored);
+  el.value=FINGER_PITCH; v.textContent=FINGER_PITCH.toFixed(0);
+  el.addEventListener('input',()=>{
+    FINGER_PITCH=parseFloat(el.value); v.textContent=FINGER_PITCH.toFixed(0);
+    localStorage.setItem('mg_fingerPitch', FINGER_PITCH);
+  });
+}
+
+// ---- four-corner calibration ----------------------------------------------
+// Captures the fingertip at each printed corner dot, then solves for where the
+// sheet actually is. This replaces eyeballed slider placement, which cannot
+// distinguish a mis-placed piano from a wrong arm model.
+const calState={captures:[], next:0, fit:null};
+
+function calRender(){
+  const rows=G.CORNERS.map((c,i)=>{
+    const got=calState.captures[i];
+    const mark=got?'&#10003;':'&middot;';
+    return '<div class="seg"><span style="width:14px">'+mark+'</span>Dot '+c.id+
+           ' <span class="badge'+(got?' ok':'')+'" style="margin-left:auto">'+
+           (got?'set':'—')+'</span></div>';
+  }).join('');
+  $('calDots').innerHTML=rows;
+  $('calNext').textContent = calState.next<4 ? 'Capture dot '+(calState.next+1) : 'All 4 captured';
+  $('calNext').disabled = calState.next>=4;
+  const f=calState.fit;
+  $('calRms').textContent   = f? f.rms.toFixed(1)+' mm' : '—';
+  $('calScale').textContent = f? f.optimalScale.toFixed(3) : '—';
+  $('calOop').textContent   = f? f.outOfPlane.toFixed(1)+' mm' : '—';
+}
+
+function calCapture(){
+  if(calState.next>=4) return;
+  calState.captures[calState.next]=lastTip.slice();
+  calState.next++;
+  if(calState.next===4) calSolve();
+  calRender();
+}
+
+function calSolve(){
+  const sheet=G.CORNERS.map(c=>({u:c.u, v:c.v}));
+  calState.fit=MGReg.fitYawTranslation(calState.captures, sheet);
+  // Persist the raw captures, not just the fit — a session that reloads can
+  // then redo a single dot instead of retaking all four.
+  localStorage.setItem('mg_cal', JSON.stringify(
+    {captures:calState.captures, fit:calState.fit}));
+  applyPlacement();
+}
+
+// Placement comes from either the fit or the manual sliders, never both.
+function applyPlacement(){
+  const f=calState.fit;
+  if($('useCal').checked && f){
+    PIANO_X=f.x; PIANO_Y=f.y; PIANO_Z=f.z; PIANO_YAW=f.yaw;
+  } else {
+    PIANO_X=parseFloat($('pianoX').value);
+    PIANO_Y=parseFloat($('pianoY').value);
+    PIANO_Z=parseFloat($('pianoZ').value);
+    PIANO_YAW=0;
+  }
+  resetPianoState(); pianoKeys=buildPianoKeys();
+}
+
+$('calNext').onclick=calCapture;
+// A fumbled tap shouldn't cost all four captures — step back one and retake.
+$('calUndo').onclick=()=>{
+  if(calState.next===0) return;
+  calState.next--; calState.captures.length=calState.next;
+  calState.fit=null; localStorage.removeItem('mg_cal');
+  calRender(); applyPlacement();
+};
+$('calReset').onclick=()=>{ calState.captures=[]; calState.next=0; calState.fit=null;
+  localStorage.removeItem('mg_cal'); calRender(); applyPlacement(); };
+{ const el=$('useCal');
+  el.checked = localStorage.getItem('mg_useCal')==='1';
+  el.addEventListener('change',()=>{
+    localStorage.setItem('mg_useCal', el.checked?'1':'0'); applyPlacement(); });
+}
+{ const stored=localStorage.getItem('mg_cal');
+  if(stored){ try{ const s=JSON.parse(stored);
+    if(Array.isArray(s.captures) && s.fit){
+      calState.captures=s.captures; calState.fit=s.fit;
+      calState.next=s.captures.length;
+    } }catch(e){} } }
+calRender(); applyPlacement();
+
+// ---- trial log -------------------------------------------------------------
+// Binary hit/miss throws away everything useful: a miss only tells you the
+// error exceeded 23.4mm. Recording the fingertip in sheet-local mm turns each
+// tap into an error VECTOR, which is what separates a constant offset (fix it
+// with a calibration constant) from a scale error (segment lengths wrong) from
+// drift (re-zero more often).
+const trials=[];
+const trialT0=performance.now();
+
+function logTrial(vel){
+  const s=worldToSheet(lastTip);
+  const intended=$('intended').value;
+  const detected=G.whiteKeyAt(s.u, s.v);
+  const c=G.keyCenter(intended);
+  trials.push({t:Math.round(performance.now()-trialT0), intended,
+               detected:detected||'none',
+               wx:lastTip[0], wy:lastTip[1], wz:lastTip[2],
+               u:s.u, v:s.v, du:s.u-c.u, dv:s.v-c.v, vel});
+  statsRender();
+}
+
+function statsRender(){
+  const n=trials.length;
+  $('tN').textContent=n;
+  if(!n){ ['tHit','tMU','tMV','tSD','tDrift'].forEach(k=>$(k).textContent='—'); return; }
+  const hits=trials.filter(x=>x.detected===x.intended).length;
+  const mean=k=>trials.reduce((s,x)=>s+x[k],0)/n;
+  const mu=mean('du'), mv=mean('dv');
+  const sd=Math.sqrt(trials.reduce((s,x)=>s+(x.du-mu)**2+(x.dv-mv)**2,0)/n);
+  $('tHit').textContent=(100*hits/n).toFixed(0)+'%';
+  $('tMU').textContent=mu.toFixed(1)+' mm';
+  $('tMV').textContent=mv.toFixed(1)+' mm';
+  $('tSD').textContent=sd.toFixed(1)+' mm';
+  // Drift: how far the mean offset moved between the first and last third of
+  // the session. A large value means yaw is walking and a re-zero is overdue.
+  if(n>=6){
+    const k=Math.floor(n/3);
+    const seg=(a,b)=>{const s=trials.slice(a,b);
+      return [s.reduce((q,x)=>q+x.du,0)/s.length, s.reduce((q,x)=>q+x.dv,0)/s.length];};
+    const [au,av]=seg(0,k), [bu,bv]=seg(n-k,n);
+    $('tDrift').textContent=Math.hypot(bu-au,bv-av).toFixed(1)+' mm';
+  } else $('tDrift').textContent='—';
+}
+
+$('tClear').onclick=()=>{ trials.length=0; statsRender(); };
+$('tCsv').onclick=()=>{
+  const cols=['t','intended','detected','wx','wy','wz','u','v','du','dv','vel'];
+  const rows=[cols.join(',')].concat(trials.map(x=>cols.map(c=>
+    typeof x[c]==='number'? x[c].toFixed(2) : x[c]).join(',')));
+  const blob=new Blob([rows.join('\n')],{type:'text/csv'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='musiglove_trials_'+new Date().toISOString().slice(0,19).replace(/:/g,'')+'.csv';
+  a.click(); URL.revokeObjectURL(a.href);
+};
+statsRender();
+
+// ---- axis-control lock -----------------------------------------------------
+// A run isn't comparable to the previous run if the axis mapping changed
+// between them — the error log becomes noise. Once the correct mapping is
+// found, lock it for the duration of a measurement run.
+{ const ids=['ui','uy','uFwd','fUseRoll','fv','fh','hUseRoll','hv','hh'];
+  const el=$('lockAxes');
+  const apply=()=>ids.forEach(k=>{ const e=$(k); if(e) e.disabled=el.checked; });
+  el.checked = localStorage.getItem('mg_lockAxes')==='1';
+  apply();
+  el.addEventListener('change',()=>{
+    localStorage.setItem('mg_lockAxes', el.checked?'1':'0'); apply(); });
+}
+
+// A tap says WHEN; the FK fingertip says WHICH key. Keeping those separate is
+// what stops a fingertip resting at the key plane from chattering out several
+// triggers per physical tap. Declared as a function so it is hoisted — update()
+// can be called by the socket before this point in the file has run.
+function onTap(vel){
+  if(calState.next<4){ calCapture(); return; }
+  logTrial(vel);
+}
+
+// Keyboard fallback for capture, so calibration works before the piezo is
+// wired and if it ever misbehaves mid-session.
+addEventListener('keydown',e=>{
+  if(e.key===' '&&!e.metaKey&&!e.ctrlKey&&!e.altKey){ e.preventDefault(); calCapture(); }
+});
+if(DEMO!==null) MGDemo.run({drift:DEMO==='drift', update, logTrial, setKey:id=>{$('intended').value=id;}, stats:()=>trials});
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+date,sensor,firmware,duration_s,heading_drift_deg
+2026-08-04,hand (BMI323),earlier build: bias measured once at start,20,0.06
+2026-08-04,hand (BMI323),version 2: compares single samples,42,81
+2026-08-04,hand (BMI323),version 3: compares averages of 20 samples,48,0.00
+2026-08-04,forearm (MPU6500),version 3: compares averages of 20 samples,48,0.00
